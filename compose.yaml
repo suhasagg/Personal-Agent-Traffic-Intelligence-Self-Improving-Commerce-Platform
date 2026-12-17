@@ -1,0 +1,79 @@
+# Local integration topology only. Private networks, external TLS and managed
+# credentials/HA are required before deploying outside a developer machine.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ati
+      POSTGRES_USER: ati
+      POSTGRES_PASSWORD: ${ATI_PG_PASSWORD:?set password}
+    volumes: ["pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ati -d ati"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  broker:
+    image: redpandadata/redpanda:v24.3.18
+    command: ["redpanda","start","--mode","dev-container","--smp","1","--memory","512M","--kafka-addr","0.0.0.0:9092","--advertise-kafka-addr","broker:9092"]
+    volumes: ["broker:/var/lib/redpanda/data"]
+    healthcheck:
+      test: ["CMD","rpk","cluster","health","--exit-when-healthy"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  topic-init:
+    image: redpandadata/redpanda:v24.3.18
+    depends_on:
+      broker: {condition: service_healthy}
+    entrypoint: ["/bin/sh","-c"]
+    command: ["rpk topic describe agent-events-v1 --brokers broker:9092 >/dev/null 2>&1 || rpk topic create agent-events-v1 --brokers broker:9092 --partitions 3 --replicas 1 --topic-config retention.ms=86400000"]
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_USER: ati
+      CLICKHOUSE_PASSWORD: ${ATI_CH_PASSWORD:?set password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes: ["ch:/var/lib/clickhouse"]
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user ati --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  api:
+    build: .
+    environment: &api_env
+      ATI_DATABASE_URL: postgresql://ati:${ATI_PG_PASSWORD}@postgres:5432/ati
+      ATI_KEYS_JSON: ${ATI_KEYS_JSON:?set scoped token map}
+      ATI_STREAM: "true"
+      ATI_WORKFLOW: langgraph
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:8080:8080"]
+    restart: on-failure
+  relay:
+    build: .
+    command: ["python","-m","agent_traffic.cli","relay"]
+    environment:
+      ATI_DATABASE_URL: postgresql://ati:${ATI_PG_PASSWORD}@postgres:5432/ati
+      ATI_KAFKA_BROKERS: broker:9092
+    depends_on:
+      postgres: {condition: service_healthy}
+      topic-init: {condition: service_completed_successfully}
+    restart: on-failure
+  consumer:
+    build: .
+    command: ["python","-m","agent_traffic.cli","consumer"]
+    environment:
+      ATI_KAFKA_BROKERS: broker:9092
+      ATI_CLICKHOUSE_HOST: clickhouse
+      ATI_CLICKHOUSE_USER: ati
+      ATI_CLICKHOUSE_PASSWORD: ${ATI_CH_PASSWORD}
+    depends_on:
+      topic-init: {condition: service_completed_successfully}
+      clickhouse: {condition: service_healthy}
+    restart: on-failure
+volumes:
+  pg:
+  broker:
+  ch:
