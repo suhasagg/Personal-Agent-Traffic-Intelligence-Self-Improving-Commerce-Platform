@@ -1,0 +1,49 @@
+# Local development overlay. Use with compose.yaml. No provider credentials
+# or public ports for OPA, collector, broker or warehouse.
+services:
+  api:
+    environment:
+      ATI_COMMERCE_POLICIES_JSON: ${ATI_COMMERCE_POLICIES_JSON:?set commerce policy map}
+      ATI_PROVIDER_KEYS_JSON: ${ATI_PROVIDER_KEYS_JSON:?set provider key map or empty JSON object}
+      ATI_OPA_URL: http://opa:8181
+      ATI_OTEL: "true"
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://otel-collector:4318/v1/metrics
+    depends_on:
+      opa: {condition: service_started}
+      otel-collector: {condition: service_started}
+  opa:
+    image: openpolicyagent/opa:1.0.0
+    command: ["run","--server","--addr=0.0.0.0:8181","/policies/commerce.rego"]
+    volumes: ["./deploy/opa:/policies:ro"]
+  otel-collector:
+    image: otel/opentelemetry-collector:0.119.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["./deploy/otel-commerce.yaml:/etc/otelcol/config.yaml:ro"]
+  commerce-topic-init:
+    image: redpandadata/redpanda:v24.3.18
+    depends_on:
+      broker: {condition: service_healthy}
+    entrypoint: ["/bin/sh","-c"]
+    command: ["rpk topic describe commerce-safety-v1 --brokers broker:9092 >/dev/null 2>&1 || rpk topic create commerce-safety-v1 --brokers broker:9092 --partitions 3 --replicas 1 --topic-config retention.ms=86400000"]
+  commerce-relay:
+    build: .
+    command: ["python","-m","agent_traffic.cli","relay-commerce"]
+    environment:
+      ATI_DATABASE_URL: postgresql://ati:${ATI_PG_PASSWORD}@postgres:5432/ati
+      ATI_KAFKA_BROKERS: broker:9092
+    depends_on:
+      postgres: {condition: service_healthy}
+      commerce-topic-init: {condition: service_completed_successfully}
+    restart: on-failure
+  commerce-consumer:
+    build: .
+    command: ["python","-m","agent_traffic.cli","consumer-commerce"]
+    environment:
+      ATI_KAFKA_BROKERS: broker:9092
+      ATI_CLICKHOUSE_HOST: clickhouse
+      ATI_CLICKHOUSE_USER: ati
+      ATI_CLICKHOUSE_PASSWORD: ${ATI_CH_PASSWORD}
+    depends_on:
+      commerce-topic-init: {condition: service_completed_successfully}
+      clickhouse: {condition: service_healthy}
+    restart: on-failure

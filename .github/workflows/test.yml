@@ -36,3 +36,8 @@ jobs:
           python-version: "3.12"
       - run: pip install ".[test,production]"
       - run: python -m unittest discover -s tests -v
+  opa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD/deploy/opa:/policies:ro" openpolicyagent/opa:1.0.0 test /policies -v

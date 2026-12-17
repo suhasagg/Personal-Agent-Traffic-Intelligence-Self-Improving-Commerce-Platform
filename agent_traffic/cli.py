@@ -1,6 +1,6 @@
 import argparse
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .db import Database
 from .models import stamp
@@ -29,13 +29,19 @@ def purge_commerce(db, days, now=None):
         outcomes=tx.execute("DELETE FROM commerce_outcomes WHERE EXISTS (SELECT 1 FROM commerce_assessments a WHERE a.tenant=commerce_outcomes.tenant AND a.site=commerce_outcomes.site AND a.assessment_id=commerce_outcomes.assessment_id AND a.created_at<?)",(cutoff,)).rowcount
         audit=tx.execute("DELETE FROM commerce_audit WHERE EXISTS (SELECT 1 FROM commerce_assessments a WHERE a.tenant=commerce_audit.tenant AND a.site=commerce_audit.site AND a.assessment_id=commerce_audit.assessment_id AND a.created_at<?)",(cutoff,)).rowcount
         assessments=tx.execute("DELETE FROM commerce_assessments WHERE created_at<?",(cutoff,)).rowcount
-        return {"assessments":assessments,"outcomes":outcomes,"audit":audit}
+        snapshots=tx.execute("DELETE FROM commerce_report_outbox WHERE report_day<?",(cutoff[:10],)).rowcount
+        return {"assessments":assessments,"outcomes":outcomes,"audit":audit,"snapshots":snapshots}
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command",choices=["migrate","relay","consumer","purge","purge-commerce"])
+    parser.add_argument("command",choices=["migrate","relay","consumer","purge","purge-commerce","export-commerce","relay-commerce","consumer-commerce"])
     parser.add_argument("--days",type=int,default=30)
+    parser.add_argument("--day",type=date.fromisoformat)
     args = parser.parse_args()
+    if args.command in {"relay-commerce","consumer-commerce"}:
+        from .commerce_stream import relay_commerce,consume_commerce
+        (relay_commerce if args.command=="relay-commerce" else consume_commerce)()
+        return
     if args.command in {"relay","consumer"}:
         from .stream import relay, consume
         (relay if args.command=="relay" else consume)()
@@ -44,6 +50,12 @@ def main():
     db.migrate()
     if args.command=="purge":
         print(purge(db,args.days))
+    elif args.command=="export-commerce":
+        from .commerce_stream import enqueue_day
+        from .config import Settings
+        if args.day is None:parser.error("export-commerce requires --day")
+        settings=Settings.load()
+        print({"queued":sum(enqueue_day(db,tenant,site,args.day) for tenant,site in settings.commerce_policies)})
     elif args.command=="purge-commerce":
         print(purge_commerce(db,args.days))
 

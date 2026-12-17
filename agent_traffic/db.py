@@ -42,6 +42,11 @@ SCHEMA = [
       occurred_at TEXT NOT NULL, digest TEXT NOT NULL,
       PRIMARY KEY(tenant, site, observation_id),
       UNIQUE(tenant, site, assessment_id, phase))""",
+    """CREATE TABLE IF NOT EXISTS commerce_report_outbox (
+      tenant TEXT NOT NULL, site TEXT NOT NULL, report_day TEXT NOT NULL,
+      payload TEXT NOT NULL, created_at TEXT NOT NULL, published_at TEXT,
+      PRIMARY KEY(tenant,site,report_day))""",
+    "CREATE INDEX IF NOT EXISTS commerce_report_pending ON commerce_report_outbox(published_at,created_at)",
     "CREATE INDEX IF NOT EXISTS commerce_outcomes_time ON commerce_outcomes(tenant, site, occurred_at)",
     """CREATE TABLE IF NOT EXISTS audit (
       tenant TEXT NOT NULL, site TEXT NOT NULL, audit_id TEXT NOT NULL,

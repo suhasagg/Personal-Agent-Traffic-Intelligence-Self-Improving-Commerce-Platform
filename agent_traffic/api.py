@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 from datetime import datetime, timezone
+from typing import Literal
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -16,23 +17,30 @@ from .db import Database
 from .ingest import ingest, Conflict, InvalidEvent
 from .improvement import build_workflow, create_proposal, get_proposals, review, evaluate
 from .models import Batch, Review, Window
-from .commerce_models import Assessment, CommerceReview, Outcome
+from .commerce_models import Assessment, CommerceReview, Outcome, MerchantID, Rail
 from .commerce import assess, inspect_assessment, review_assessment, record_outcome, safety_report
+from .commerce_integrations import CommerceEngine,OPAClient,knowledge_context
+from .telemetry import CommerceMetrics
 
 MAX_BODY = 256 * 1024
 
 def create_app(settings=None):
     settings = settings or Settings.load()
     db = Database(settings.database_url)
+    engine = CommerceEngine(settings.provider_keys,OPAClient(settings.opa_url) if settings.opa_url else None,settings.workflow)
+    metrics = CommerceMetrics(settings.otel)
 
     @asynccontextmanager
     async def lifespan(app):
         await run_in_threadpool(db.migrate)
         if settings.workflow == "langgraph":
             await run_in_threadpool(build_workflow, "langgraph")
-        yield
+        try:
+            yield
+        finally:
+            await run_in_threadpool(metrics.shutdown)
 
-    app = FastAPI(title="Personal Agent Traffic Intelligence", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Personal Agent Traffic Intelligence", version="0.3.0", lifespan=lifespan)
 
     bearer = HTTPBearer(auto_error=False)
 
@@ -134,27 +142,31 @@ def create_app(settings=None):
     async def commerce_assess(request:Request,p=Depends(scoped("ingest"))):
         policy=commerce_policy(p)
         body=await payload(request,Assessment)
-        return await run_in_threadpool(guarded,assess,db,p,body,policy)
+        return await run_in_threadpool(metrics.run,"assessment",guarded,assess,db,p,body,policy,None,engine)
 
     @app.get("/v1/commerce/assessments/{assessment_id}")
     def commerce_inspect(assessment_id:UUID,p=Depends(scoped("reviewer"))):
-        return guarded(inspect_assessment,db,p,str(assessment_id),commerce_policy(p))
+        return metrics.run("inspect",guarded,inspect_assessment,db,p,str(assessment_id),commerce_policy(p))
 
     @app.post("/v1/commerce/assessments/{assessment_id}/review",openapi_extra={"requestBody":{"required":True,"content":{"application/json":{"schema":CommerceReview.model_json_schema()}}}})
     async def commerce_review(assessment_id:UUID,request:Request,p=Depends(scoped("reviewer"))):
         policy=commerce_policy(p)
         body=await payload(request,CommerceReview)
-        return await run_in_threadpool(guarded,review_assessment,db,p,str(assessment_id),body,policy)
+        return await run_in_threadpool(metrics.run,"review",guarded,review_assessment,db,p,str(assessment_id),body,policy,None,engine)
 
     @app.post("/v1/commerce/assessments/{assessment_id}/outcomes",status_code=202,openapi_extra={"requestBody":{"required":True,"content":{"application/json":{"schema":Outcome.model_json_schema()}}}})
     async def commerce_outcome(assessment_id:UUID,request:Request,p=Depends(scoped("ingest"))):
         commerce_policy(p)
         body=await payload(request,Outcome)
-        return await run_in_threadpool(guarded,record_outcome,db,p,str(assessment_id),body)
+        return await run_in_threadpool(metrics.run,"outcome",guarded,record_outcome,db,p,str(assessment_id),body)
+
+    @app.get("/v1/commerce/knowledge/{merchant_id}")
+    def commerce_knowledge(merchant_id:MerchantID,category:Literal["goods","services","digital"],rail:Rail,p=Depends(scoped("reviewer"))):
+        return metrics.run("knowledge",knowledge_context,merchant_id,category,rail,commerce_policy(p))
 
     @app.get("/v1/commerce/reports")
     def commerce_reports(w=Depends(window),p=Depends(scoped("analyst","reviewer"))):
         commerce_policy(p)
-        return guarded(safety_report,db,p,w)
+        return metrics.run("report",guarded,safety_report,db,p,w)
 
     return app

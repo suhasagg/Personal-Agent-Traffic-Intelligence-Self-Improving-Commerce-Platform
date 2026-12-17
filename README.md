@@ -276,3 +276,9 @@ python -m unittest discover -s tests -v
 ```
 
 The runnable example produces a JSON report from 40 synthetic assessments without contacting any external services.
+
+## 14. Governed commerce technology integrations (v0.3)
+
+The existing shopping safety extension now supports separately configured AP2 and Visa Intelligent Commerce **verification-gateway evidence adapters**, an actual OPA Rego policy gate, optional LangGraph provider/knowledge/policy orchestration, scoped approved-merchant graph retrieval and grounded explanations, an aggregate-only Kafka-to-ClickHouse daily reporting pipeline, and opt-in OpenTelemetry metrics.
+
+See the [complete integrations guide, architecture, trust boundaries, configuration, warehouse queries and deployment instructions](docs/COMMERCE_INTEGRATIONS.md). The report API exposes up to 28 safety metrics when all three extra controls are enabled. This extension never requests or handles payment credentials, independently verifies vendor-native payment mandates, or executes payments; integrations require an authorized external verification gateway and any necessary provider enrollment. The included Compose overlay and CI Rego tests support local deployment validation.

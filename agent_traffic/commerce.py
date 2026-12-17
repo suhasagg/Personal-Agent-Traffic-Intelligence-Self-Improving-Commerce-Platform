@@ -6,12 +6,13 @@ from uuid import uuid4
 from .models import stamp
 from .ingest import Conflict
 from .commerce_models import CommercePolicy,Assessment,CommerceReview,Outcome
+from .commerce_integrations import CommerceEngine
 
 def digest(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 def policy_digest(policy):
-    return digest(policy.model_dump(mode="json"))
+    return digest(policy.model_dump(mode="json",exclude_defaults=True))
 
 def checks(body:Assessment,policy:CommercePolicy,now:datetime)->dict[str,bool]:
     # Identity and approval evidence are asserted by the authorized site collector,
@@ -47,10 +48,10 @@ def get_row(tx,p,id,lock=False):
     return tx.one("SELECT * FROM commerce_assessments WHERE tenant=? AND site=? AND assessment_id=?"+
                   (" FOR UPDATE" if lock and tx.pg else ""), (p.tenant,p.site,id))
 
-def assess(db,p,body,policy,now=None):
+def assess(db,p,body,policy,now=None,engine=None):
     now=now or datetime.now(timezone.utc);aid=str(body.assessment_id)
-    req=digest(body.model_dump(mode="json"));pd=policy_digest(policy)
-    flags=checks(body,policy,now)
+    req=digest(body.model_dump(mode="json",exclude_none=True));pd=policy_digest(policy)
+    flags=(engine or CommerceEngine()).evaluate(p,body,policy,now,checks(body,policy,now))
     state="pending_review" if all(flags.values()) else "blocked"
     with db.transaction(write=True) as tx:
         inserted=tx.execute(
@@ -68,7 +69,7 @@ def inspect_assessment(db,p,aid,policy,now=None):
         if row is None:raise ValueError("Assessment not found in this scope")
         return {**public(row,now),"policy_current":row["policy_digest"]==policy_digest(policy)}
 
-def review_assessment(db,p,aid,body:CommerceReview,policy,now=None):
+def review_assessment(db,p,aid,body:CommerceReview,policy,now=None,engine=None):
     now=now or datetime.now(timezone.utc)
     with db.transaction(write=True) as tx:
         row=get_row(tx,p,aid,True)
@@ -78,6 +79,8 @@ def review_assessment(db,p,aid,body:CommerceReview,policy,now=None):
         if row["state"]!="pending_review":raise Conflict("Assessment is not pending")
         if now>=datetime.fromisoformat(row["expires_at"]):state="expired"
         elif row["policy_digest"]!=policy_digest(policy):state="policy_changed"
+        elif body.decision=="approve" and not (engine or CommerceEngine()).review_allowed(json.loads(row["checks_json"]),policy):
+            state="policy_changed"
         else:state="reviewed" if body.decision=="approve" else "rejected"
         tx.execute("UPDATE commerce_assessments SET state=?,reviewer=?,reviewed_at=? WHERE tenant=? AND site=? AND assessment_id=?",
                    (state,p.name,stamp(now),p.tenant,p.site,aid))
@@ -122,12 +125,13 @@ def safety_report(db,p,w,now=None):
         audit_n=tx.one("SELECT COUNT(DISTINCT a.assessment_id) n FROM commerce_assessments a JOIN commerce_audit l ON a.tenant=l.tenant AND a.site=l.site AND a.assessment_id=l.assessment_id WHERE a.tenant=? AND a.site=? AND a.created_at>=? AND a.created_at<?",args)["n"]
     total=len(rows)
     if total<5:return {"status":"insufficient_cohort","assessment_count":None,"reports":[]}
-    states=Counter();passed=Counter()
+    states=Counter();passed=Counter();evaluated=Counter()
     for row in rows:
         state=row["state"]
         if state=="pending_review" and now>=datetime.fromisoformat(row["expires_at"]):state="expired"
         states[state]+=1
-        for name,ok in json.loads(row["checks_json"]).items():passed[name]+=bool(ok)
+        for name,ok in json.loads(row["checks_json"]).items():
+            passed[name]+=bool(ok);evaluated[name]+=1
     observed={r["kind"]:r["n"] for r in outcomes}
     # Suppress low counts and complementary low counts to limit sparse disclosure.
     def protected(n,den):
@@ -145,6 +149,9 @@ def safety_report(db,p,w,now=None):
                        ("category_allowed","Category compliance"),("one_time_purchase","One-time purchase scope"),
                        ("fresh_evidence","Evidence freshness")]:
         reports.append(item(name,title,passed[name]))
+    for name,title in [("provider_evidence_verified","Provider evidence verification"),("merchant_registry_approved","Approved merchant knowledge"),("opa_policy_allowed","OPA policy compliance")]:
+        if evaluated[name]:
+            reports.append(item(name,title,passed[name],evaluated[name]))
     for key in ("blocked","pending_review","reviewed","rejected","expired","policy_changed"):
         reports.append(item(key,key.replace("_"," ").capitalize(),states[key]))
     payment_n=sum(observed.get(k,0) for k in ("payment_completed","payment_declined","payment_error"))

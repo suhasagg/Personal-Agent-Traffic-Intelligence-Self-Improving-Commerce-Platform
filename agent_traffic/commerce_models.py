@@ -11,10 +11,43 @@ Digest=Annotated[str,Field(pattern=r"^[a-f0-9]{64}$")]
 class StrictModel(BaseModel):
     model_config=ConfigDict(extra="forbid")
 
+Rail=Literal["ap2","visa"]
+MerchantID=Annotated[str,Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
+
+class MerchantNode(StrictModel):
+    merchant_id:MerchantID
+    categories:Annotated[list[Literal["goods","services","digital"]],Field(min_length=1,max_length=3)]
+    rails:Annotated[list[Rail],Field(min_length=1,max_length=2)]
+    active:bool=True
+
+class ProviderEvidence(StrictModel):
+    """Normalized gateway evidence, NOT the wire format of AP2 or Visa."""
+    rail:Rail
+    merchant_id:MerchantID
+    expires_at:datetime
+    verification_digest:Digest
+    signature:Digest
+    @field_validator("expires_at")
+    @classmethod
+    def aware(cls,v):
+        if v.utcoffset() is None:raise ValueError("timezone required")
+        return v.astimezone(timezone.utc)
+
 class CommercePolicy(StrictModel):
     currency:Currency
     max_order_minor:MinorUnits
     allowed_categories:Annotated[list[Literal["goods","services","digital"]],Field(min_length=1,max_length=3)]
+    required_rail:Rail|None=None
+    merchants:Annotated[list[MerchantNode],Field(max_length=1000)]=Field(default_factory=list)
+    opa_revision:Annotated[str,Field(pattern=r"^[a-zA-Z0-9_.-]{1,64}$")]|None=None
+    @model_validator(mode="after")
+    def registry(self):
+        if len({m.merchant_id for m in self.merchants})!=len(self.merchants):
+            raise ValueError("duplicate merchant")
+        if bool(self.required_rail)!=bool(self.merchants):
+            raise ValueError("required rail and merchant registry must be configured together")
+        return self
+
     @field_validator("allowed_categories")
     @classmethod
     def unique_categories(cls,v):
@@ -36,6 +69,7 @@ class Assessment(StrictModel):
     exact_quote_approval:Literal["verified","absent","withdrawn","unknown"]
     intent_match:Literal["matched","mismatch","unknown"]
     content_review:Literal["clear","flagged","unknown"]
+    provider_evidence:ProviderEvidence|None=None
     @field_validator("observed_at","expires_at")
     @classmethod
     def aware(cls,v):
