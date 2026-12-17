@@ -16,6 +16,8 @@ from .db import Database
 from .ingest import ingest, Conflict, InvalidEvent
 from .improvement import build_workflow, create_proposal, get_proposals, review, evaluate
 from .models import Batch, Review, Window
+from .commerce_models import Assessment, CommerceReview, Outcome
+from .commerce import assess, inspect_assessment, review_assessment, record_outcome, safety_report
 
 MAX_BODY = 256 * 1024
 
@@ -30,7 +32,7 @@ def create_app(settings=None):
             await run_in_threadpool(build_workflow, "langgraph")
         yield
 
-    app = FastAPI(title="Personal Agent Traffic Intelligence", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Personal Agent Traffic Intelligence", version="0.2.0", lifespan=lifespan)
 
     bearer = HTTPBearer(auto_error=False)
 
@@ -121,5 +123,38 @@ def create_app(settings=None):
     @app.post("/v1/proposals/{proposal_id}/evaluate")
     def evaluate_proposal(proposal_id:UUID,w=Depends(window),p=Depends(scoped("reviewer"))):
         return guarded(evaluate,db,p,str(proposal_id),w)
+
+    def commerce_policy(p):
+        policy=settings.commerce_policies.get((p.tenant,p.site))
+        if policy is None:
+            raise HTTPException(403,"Commerce safety is not configured for this scope")
+        return policy
+
+    @app.post("/v1/commerce/assessments",status_code=202,openapi_extra={"requestBody":{"required":True,"content":{"application/json":{"schema":Assessment.model_json_schema()}}}})
+    async def commerce_assess(request:Request,p=Depends(scoped("ingest"))):
+        policy=commerce_policy(p)
+        body=await payload(request,Assessment)
+        return await run_in_threadpool(guarded,assess,db,p,body,policy)
+
+    @app.get("/v1/commerce/assessments/{assessment_id}")
+    def commerce_inspect(assessment_id:UUID,p=Depends(scoped("reviewer"))):
+        return guarded(inspect_assessment,db,p,str(assessment_id),commerce_policy(p))
+
+    @app.post("/v1/commerce/assessments/{assessment_id}/review",openapi_extra={"requestBody":{"required":True,"content":{"application/json":{"schema":CommerceReview.model_json_schema()}}}})
+    async def commerce_review(assessment_id:UUID,request:Request,p=Depends(scoped("reviewer"))):
+        policy=commerce_policy(p)
+        body=await payload(request,CommerceReview)
+        return await run_in_threadpool(guarded,review_assessment,db,p,str(assessment_id),body,policy)
+
+    @app.post("/v1/commerce/assessments/{assessment_id}/outcomes",status_code=202,openapi_extra={"requestBody":{"required":True,"content":{"application/json":{"schema":Outcome.model_json_schema()}}}})
+    async def commerce_outcome(assessment_id:UUID,request:Request,p=Depends(scoped("ingest"))):
+        commerce_policy(p)
+        body=await payload(request,Outcome)
+        return await run_in_threadpool(guarded,record_outcome,db,p,str(assessment_id),body)
+
+    @app.get("/v1/commerce/reports")
+    def commerce_reports(w=Depends(window),p=Depends(scoped("analyst","reviewer"))):
+        commerce_policy(p)
+        return guarded(safety_report,db,p,w)
 
     return app

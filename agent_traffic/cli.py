@@ -16,9 +16,24 @@ def purge(db, days, now=None):
         events = tx.execute("DELETE FROM events WHERE occurred_at<?",(cutoff,)).rowcount
         return {"events":events,"outbox":outbox}
 
+def purge_commerce(db, days, now=None):
+    if not 1<=days<=30:
+        raise ValueError("Retention must be between 1 and 30 days")
+    cutoff=stamp((now or datetime.now(timezone.utc))-timedelta(days=days))
+    with db.transaction(write=True) as tx:
+        # Lock old assessment rows first; writers serialize outcomes/reviews on
+        # the same row in PostgreSQL. SQLite uses a writer transaction.
+        if tx.pg:
+            tx.execute("SELECT assessment_id FROM commerce_assessments WHERE created_at<? FOR UPDATE",(cutoff,))
+        # A complete assessment lifecycle is removed together.
+        outcomes=tx.execute("DELETE FROM commerce_outcomes WHERE EXISTS (SELECT 1 FROM commerce_assessments a WHERE a.tenant=commerce_outcomes.tenant AND a.site=commerce_outcomes.site AND a.assessment_id=commerce_outcomes.assessment_id AND a.created_at<?)",(cutoff,)).rowcount
+        audit=tx.execute("DELETE FROM commerce_audit WHERE EXISTS (SELECT 1 FROM commerce_assessments a WHERE a.tenant=commerce_audit.tenant AND a.site=commerce_audit.site AND a.assessment_id=commerce_audit.assessment_id AND a.created_at<?)",(cutoff,)).rowcount
+        assessments=tx.execute("DELETE FROM commerce_assessments WHERE created_at<?",(cutoff,)).rowcount
+        return {"assessments":assessments,"outcomes":outcomes,"audit":audit}
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command",choices=["migrate","relay","consumer","purge"])
+    parser.add_argument("command",choices=["migrate","relay","consumer","purge","purge-commerce"])
     parser.add_argument("--days",type=int,default=30)
     args = parser.parse_args()
     if args.command in {"relay","consumer"}:
@@ -29,6 +44,8 @@ def main():
     db.migrate()
     if args.command=="purge":
         print(purge(db,args.days))
+    elif args.command=="purge-commerce":
+        print(purge_commerce(db,args.days))
 
 if __name__ == "__main__":
     main()

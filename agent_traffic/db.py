@@ -25,6 +25,24 @@ SCHEMA = [
       approved_at TEXT, outcome TEXT,
       PRIMARY KEY (tenant, site, proposal_id))""",
     "CREATE INDEX IF NOT EXISTS proposals_time ON proposals(tenant, site, created_at)",
+    """CREATE TABLE IF NOT EXISTS commerce_assessments (
+      tenant TEXT NOT NULL, site TEXT NOT NULL, assessment_id TEXT NOT NULL,
+      created_at TEXT NOT NULL, created_by TEXT NOT NULL, expires_at TEXT NOT NULL,
+      request_digest TEXT NOT NULL, policy_digest TEXT NOT NULL, state TEXT NOT NULL,
+      checks_json TEXT NOT NULL, reviewer TEXT, reviewed_at TEXT,
+      PRIMARY KEY(tenant, site, assessment_id))""",
+    "CREATE INDEX IF NOT EXISTS commerce_assessments_time ON commerce_assessments(tenant, site, created_at)",
+    """CREATE TABLE IF NOT EXISTS commerce_audit (
+      tenant TEXT NOT NULL, site TEXT NOT NULL, audit_id TEXT NOT NULL,
+      assessment_id TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
+      occurred_at TEXT NOT NULL, PRIMARY KEY(tenant, site, audit_id))""",
+    """CREATE TABLE IF NOT EXISTS commerce_outcomes (
+      tenant TEXT NOT NULL, site TEXT NOT NULL, observation_id TEXT NOT NULL,
+      assessment_id TEXT NOT NULL, phase TEXT NOT NULL, kind TEXT NOT NULL,
+      occurred_at TEXT NOT NULL, digest TEXT NOT NULL,
+      PRIMARY KEY(tenant, site, observation_id),
+      UNIQUE(tenant, site, assessment_id, phase))""",
+    "CREATE INDEX IF NOT EXISTS commerce_outcomes_time ON commerce_outcomes(tenant, site, occurred_at)",
     """CREATE TABLE IF NOT EXISTS audit (
       tenant TEXT NOT NULL, site TEXT NOT NULL, audit_id TEXT NOT NULL,
       proposal_id TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,

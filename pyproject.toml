@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "personal-agent-traffic"
-version = "0.1.0"
+version = "0.2.0"
 description = "Privacy-conscious first-party AI agent traffic intelligence and reviewed optimization"
 requires-python = ">=3.11"
 dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pydantic>=2.8,<3"]

@@ -260,3 +260,19 @@ The full Compose path, broker/ClickHouse integration, live load, real agent iden
 - Run throughput, replay, chaos, retention, disaster recovery and adversarial privacy tests on infrastructure sized for the deployment.
 
 See [Data contract](docs/DATA_CONTRACT.md) and [Operations](docs/OPERATIONS.md) for operational details.
+
+## 13. Agentic shopping safety and commerce trust analytics
+
+The opt-in commerce module extends the original first-party journey analytics platform with a scoped evidence-and-policy assessment workflow for AI-assisted shopping. It evaluates agent and merchant verification claims, customer consent, exact quote approval, intent matching, content review, per-order spending caps, currency, category, purchase kind and evidence freshness. Every passing assessment requires an independent reviewer. The module records outcomes reported by the site and returns **25 aggregate safety measures** plus operator-reviewed improvement recommendations. Failed or unknown evidence is blocked; records are digest-bound, idempotent and scoped by tenant/site.
+
+This is **decision support, not a payment authorization or execution system**. The site must independently verify identity and consent, confirm current quotes and spending limits, and control payment execution. No live merchant, identity or payment-provider integration or automatic policy modification is included.
+
+Read the [commerce safety architecture, lifecycle, API, full report catalogue and operations guide](docs/COMMERCE_SAFETY.md).
+
+```bash
+pip install ".[test]"
+PYTHONPATH=. python examples/commerce_safety_demo.py
+python -m unittest discover -s tests -v
+```
+
+The runnable example produces a JSON report from 40 synthetic assessments without contacting any external services.
